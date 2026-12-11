@@ -196,7 +196,7 @@
         <button class="btn secondary" id="btnBuscadorGlobal" title="Escribe un N° de Solicitud y te lleva a su línea de tiempo">🔍</button>
         <div id="buscadorGlobalMsg" style="display:none;position:absolute;left:0;top:calc(100% + 6px);width:280px;background:#fff;border:1px solid var(--border);border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.15);z-index:80;padding:10px;font-size:.82rem;color:var(--text);"></div>
       </div>
-      <button class="btn secondary" id="btnActualizarCatalogos" title="Trae la última versión de Guías y Clientes cargados (por si el Admin importó algo nuevo mientras estabas conectado)">🔄 Actualizar guías/clientes</button>
+      <button class="btn secondary" id="btnActualizarCatalogos" title="Trae la última versión de las guías cargadas (por si el Admin importó algo nuevo mientras estabas conectado)">🔄 Actualizar guías</button>
       <div style="position:relative;">
         <button class="btn secondary" id="btnNotificaciones" title="Notificaciones">🔔<span id="notifBadge" class="pill alert" style="display:none;margin-left:4px;padding:1px 6px;"></span></button>
         <div id="notifPanel" style="display:none;position:absolute;right:0;top:calc(100% + 6px);width:340px;max-height:420px;overflow-y:auto;background:#fff;border:1px solid var(--border);border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,.15);z-index:80;padding:6px;"></div>
@@ -422,16 +422,6 @@
         </div>
         <div class="stat-grid" style="margin-top:16px;" id="statsImportNV"></div>
       </div>
-      <div class="panel">
-        <h2>Importar Clientes</h2>
-        <p class="hint">Sube el archivo "Query Clientes Vista" (.xlsx). Se usa para completar Dirección, Comuna, Ciudad, Giro, Teléfono y R.U.T. en el formato de Consulta Guías — solo se guardan esos datos, nada del resto del archivo (claves, preguntas secretas, cupos de crédito, etc. se descartan).</p>
-        <div class="row">
-          <input type="file" id="fileInputClientes" accept=".xlsx,.xls">
-          <button class="btn" id="btnProcesarClientes">Procesar archivo</button>
-          <span id="importClientesStatus" class="hint"></span>
-        </div>
-        <div class="stat-grid" style="margin-top:16px;" id="statsImportClientes"></div>
-      </div>
     </section>
 
     <!-- IMPORTAR HISTÓRICO (solo Admin) -->
@@ -574,7 +564,6 @@ let cuentas = {}; // usuario -> {passwordHash, rol:'admin'|'vendedor', vendedorA
 let usuarioActual = null;
 let rolActual = null;
 let guiasDatos = []; // [{folio, fecha(ISO), factura, nv, cliente, vendedor, patente, retiradoPor, operadorGrua, codAux, rutCliente, ordenCompra, montoNeto, lineas:[{codigo,descripcion,cantidad,numoc,precioUnitario,descuento,valorTotal}]}]
-let clientesDatos = {}; // { [codAux]: {codAux, nombre, rut, direccion, comuna, ciudad, giro, telefono} }
 let reclamosPostventa = [];
 let notificaciones = []; // [{id, para: usuario|'ADMIN', tipo, mensaje, reclamoId, leida, fecha}]
 let reclamoContador = 0;
@@ -805,6 +794,22 @@ function firmaGuia(v){
 // Orden seguro: 1) sube lo nuevo/cambiado (lotes de 200, con reintentos);
 // 2) recién después borra las guías que ya no están en la lista (más antiguas
 // que la ventana de meses, o ya no vigentes). Si algo falla, no se borra nada.
+// Guías que hay hoy en Firestore, para compararlas con el archivo nuevo. Si este
+// equipo tiene una copia local cuya versión coincide con la de Firestore (1
+// lectura), se usa esa copia y se evita releer ~8.600 documentos; si no, se lee todo.
+async function dbLeerGuiasExistentes(){
+  try{
+    const c = await cacheLeer('guias');
+    if(c && Array.isArray(c.data) && c.version && (Date.now() - (c.guardado||0)) < CACHE_VIGENCIA_MS){
+      const snap = await db.collection('postventa').doc('catalogos').get();
+      const vRemota = snap.exists ? snap.data().guias : null;
+      if(vRemota && vRemota === c.version){
+        return c.data.map(g => { const id = String(g.folio); return { id, ref: db.collection('guias').doc(id), data: () => g }; });
+      }
+    }
+  }catch(e){ console.warn('No se pudo usar la copia local para comparar; se lee todo de Firestore:', e); }
+  return (await db.collection('guias').get()).docs;
+}
 async function dbReemplazarGuias(lista, onProgreso){
   let resultado = null;
   try{ resultado = await dbReemplazarGuiasInterno(lista, onProgreso); return resultado; }
@@ -822,7 +827,7 @@ async function dbReemplazarGuiasInterno(lista, onProgreso){
   const TAM_LOTE = 200;
   let actualDocs;
   try{
-    actualDocs = (await db.collection('guias').get()).docs;
+    actualDocs = await dbLeerGuiasExistentes();
   }catch(e){
     console.warn('No se pudo leer las guías anteriores en Firestore:', e);
     return { ok:false, subidas:0, total:lista.length, sinCambios:0, error:'No se pudo leer lo anterior: '+e.message, estadoActual:null, omitidas:[] };
@@ -879,33 +884,6 @@ async function dbReemplazarGuiasInterno(lista, onProgreso){
   }
   return { ok:true, subidas:escritas.size, total:lista.length, sinCambios, error:null, aviso, omitidas, borradas:obsoletas.length };
 }
-// Clientes: colección aparte, un documento por CodAux — se usa para
-// completar Dirección/Comuna/Ciudad/Giro/Teléfono/RUT en Consulta Guías.
-async function dbReemplazarClientes(lista){
-  let resultado = null;
-  try{ resultado = await dbReemplazarClientesInterno(lista); return resultado; }
-  finally{
-    await cacheBorrar('clientes');
-    const v = await dbMarcarCatalogoNuevo('clientes');
-    if(v && resultado === true) await cacheGuardar('clientes', { version:v, data:lista, guardado:Date.now() });
-  }
-}
-async function dbReemplazarClientesInterno(lista){
-  try{
-    const actual = await db.collection('clientes').get();
-    for(let i=0;i<actual.docs.length;i+=450){
-      const batch = db.batch();
-      actual.docs.slice(i,i+450).forEach(d => batch.delete(d.ref));
-      await batch.commit();
-    }
-    for(let i=0;i<lista.length;i+=450){
-      const batch = db.batch();
-      lista.slice(i,i+450).forEach(c => batch.set(db.collection('clientes').doc(String(c.codAux)), c));
-      await batch.commit();
-    }
-    return true;
-  }catch(e){ console.warn('No se pudo reemplazar los clientes en Firestore:', e); return false; }
-}
 // Notificaciones: colección aparte, un documento por aviso. "para" puede ser
 // un usuario puntual (el vendedor solicitante) o el texto 'ADMIN', que
 // significa "cualquier cuenta con rol admin la debe ver" (puede haber más
@@ -924,9 +902,9 @@ function crearNotificacion(para, tipo, mensaje, reclamoId){
   dbCrearNotificacion(n);
   renderNotifBadge();
 }
-// ==================== Caché local de catálogos (guías y clientes) ====================
-// Las guías (~8.600) y los clientes (~9.400) casi no cambian, pero leerlos de
-// Firestore en cada inicio de sesión gastaba ~18.000 lecturas de las 50.000
+// ==================== Caché local del catálogo de guías ====================
+// Las guías (~8.600) casi no cambian, pero leerlas de
+// Firestore en cada inicio de sesión gastaba ~8.600 lecturas de las 50.000
 // diarias del plan gratuito. Ahora cada equipo los guarda en IndexedDB junto
 // con un "número de versión" que vive en postventa/catalogos y que se cambia
 // solo cuando el Admin carga un archivo nuevo. Al iniciar sesión se lee ese
@@ -1030,7 +1008,7 @@ async function obtenerCatalogo(nombre, versionRemota, leerRemoto, forzar){
     console.warn('No se pudo leer el catálogo', nombre, e);
     catalogoConFallo = true;
     const causa = catalogoCausa(e);
-    const et = nombre === 'guias' ? 'las guías' : 'los clientes';
+    const et = 'las guías';
     mostrarAvisoCatalogos(copiaUtil
       ? `No se pudieron actualizar ${et} (${causa}). Se muestran los datos guardados en este equipo, que pueden estar desactualizados.`
       : `No se pudieron cargar ${et} (${causa}). No se verán hasta que se pueda leer de nuevo. Recarga la página más tarde.`);
@@ -1085,9 +1063,7 @@ async function dbCargarTodo(incluirCatalogos, forzarCatalogos){
       catalogoConFallo = false;
       const versiones = (catalogosSnap && catalogosSnap.exists) ? catalogosSnap.data() : {};
       guiasDatos = await obtenerCatalogo('guias', versiones.guias, async () => (await db.collection('guias').get()).docs.map(d => d.data()), forzarCatalogos);
-      const listaClientes = await obtenerCatalogo('clientes', versiones.clientes, async () => (await db.collection('clientes').get()).docs.map(d => d.data()), forzarCatalogos);
-      clientesDatos = {};
-      listaClientes.forEach(c => { clientesDatos[c.codAux] = c; });
+      cacheBorrar('clientes'); // copia local de clientes de versiones anteriores (ya no se usan)
       if(!catalogoConFallo) mostrarAvisoCatalogos(null);
     }
     return true;
@@ -1318,7 +1294,7 @@ const TUTORIAL_PASOS = {
   maestro: { etapa:'Administración', icono:'🛠️', titulo:'Maestro (solo Administrador)',
     html:`<span class="tut-ruta">Maestro ▾</span>
           <ul class="tut-lista">
-            <li><strong>Importar NV / Histórico:</strong> carga las guías y clientes.</li>
+            <li><strong>Importar NV / Histórico:</strong> carga las guías.</li>
             <li><strong>Usuarios y Roles:</strong> crea cuentas y define qué puede hacer cada rol.</li>
             <li><strong>Motivos y Tipos de reclamo:</strong> mantiene las listas que ven los usuarios.</li>
             <li><strong>Sincronización:</strong> estado de la conexión con la base de datos.</li>
@@ -1387,7 +1363,6 @@ function renderTodo(){
   renderUsuarios();
   renderRoles();
   renderStatsImportNV();
-  renderStatsImportClientes();
   renderSyncStatus();
   renderMotivosReclamo();
   renderTiposReclamo();
@@ -3029,63 +3004,6 @@ function renderStatsImportNV(){
     <div class="stat"><div class="num">${guiasDatos.length}</div><div class="lbl">Guías cargadas (Tipo S, Vigentes)</div></div>
     <div class="stat"><div class="num">${totalLineas}</div><div class="lbl">Líneas de detalle</div></div>
     <div class="stat"><div class="num">${new Set(guiasDatos.map(n=>n.nv).filter(Boolean)).size}</div><div class="lbl">NV distintas con guía</div></div>
-  `;
-}
-
-// ==================== Importar Clientes (admin) ====================
-// Solo se quedan los campos que se muestran en Consulta Guías — todo lo
-// demás del archivo (claves, preguntas secretas, cupos de crédito, fechas
-// de nacimiento, etc.) se descarta a propósito, ni siquiera se sube.
-document.getElementById('btnProcesarClientes').addEventListener('click', () => {
-  const input = document.getElementById('fileInputClientes');
-  const status = document.getElementById('importClientesStatus');
-  if(!input.files.length){ status.textContent = 'Selecciona un archivo primero.'; return; }
-  const file = input.files[0];
-  status.textContent = 'Procesando...';
-  const reader = new FileReader();
-  reader.onload = async (e) => {
-    try{
-      const data = new Uint8Array(e.target.result);
-      const wb = XLSX.read(data, {type:'array', cellDates:true});
-      const ws = wb.Sheets[wb.SheetNames[0]];
-      const rows = XLSX.utils.sheet_to_json(ws, {defval:null});
-      status.textContent = 'Subiendo a Firestore...';
-      await procesarFilasClientes(rows);
-      status.textContent = `Procesado (${file.name}) — ${new Date().toLocaleTimeString('es-CL')}`;
-    }catch(err){
-      console.error(err);
-      status.textContent = 'No se pudo leer el archivo — revisa que sea el formato correcto.';
-    }
-  };
-  reader.readAsArrayBuffer(file);
-});
-async function procesarFilasClientes(rows){
-  const porCodigo = {};
-  rows.forEach(row => {
-    const codAux = (row['CodAux']||'').toString().trim();
-    if(!codAux) return;
-    porCodigo[codAux] = {
-      codAux,
-      nombre: (row['NomAux']||'').toString().trim(),
-      rut: (row['RutAux']||'').toString().trim(),
-      direccion: [row['DirAux'], row['DirNum']].filter(Boolean).join(' ').trim(),
-      comuna: (row['ComAux']||'').toString().trim(),
-      ciudad: (row['CiuAux']||'').toString().trim(),
-      giro: (row['GirAux']||'').toString().trim(),
-      telefono: (row['FonAux1']||'').toString().trim()
-    };
-  });
-  clientesDatos = porCodigo;
-  await dbReemplazarClientes(Object.values(clientesDatos));
-  renderStatsImportClientes();
-}
-function renderStatsImportClientes(){
-  const cont = document.getElementById('statsImportClientes');
-  if(!cont) return;
-  const conDireccion = Object.values(clientesDatos).filter(c=>c.direccion).length;
-  cont.innerHTML = `
-    <div class="stat"><div class="num">${Object.keys(clientesDatos).length}</div><div class="lbl">Clientes cargados</div></div>
-    <div class="stat"><div class="num">${conDireccion}</div><div class="lbl">Con dirección informada</div></div>
   `;
 }
 
