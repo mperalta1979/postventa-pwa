@@ -826,8 +826,17 @@ function firmaGuia(v){
 // 2) recién después borra las guías que ya no están en la lista (más antiguas
 // que la ventana de meses, o ya no vigentes). Si algo falla, no se borra nada.
 async function dbReemplazarGuias(lista, onProgreso){
-  try{ return await dbReemplazarGuiasInterno(lista, onProgreso); }
-  finally{ await cacheBorrar('guias'); await dbMarcarCatalogoNuevo('guias'); }
+  let resultado = null;
+  try{ resultado = await dbReemplazarGuiasInterno(lista, onProgreso); return resultado; }
+  finally{
+    await cacheBorrar('guias');
+    const v = await dbMarcarCatalogoNuevo('guias');
+    // Si todo quedó guardado completo, este equipo ya tiene la lista exacta: se
+    // deja como copia local para no tener que releer ~8.600 guías al volver a entrar.
+    if(v && resultado && resultado.ok && !resultado.aviso && !(resultado.omitidas && resultado.omitidas.length)){
+      await cacheGuardar('guias', { version:v, data:lista, guardado:Date.now() });
+    }
+  }
 }
 async function dbReemplazarGuiasInterno(lista, onProgreso){
   const TAM_LOTE = 200;
@@ -893,8 +902,13 @@ async function dbReemplazarGuiasInterno(lista, onProgreso){
 // Clientes: colección aparte, un documento por CodAux — se usa para
 // completar Dirección/Comuna/Ciudad/Giro/Teléfono/RUT en Consulta Guías.
 async function dbReemplazarClientes(lista){
-  try{ return await dbReemplazarClientesInterno(lista); }
-  finally{ await cacheBorrar('clientes'); await dbMarcarCatalogoNuevo('clientes'); }
+  let resultado = null;
+  try{ resultado = await dbReemplazarClientesInterno(lista); return resultado; }
+  finally{
+    await cacheBorrar('clientes');
+    const v = await dbMarcarCatalogoNuevo('clientes');
+    if(v && resultado === true) await cacheGuardar('clientes', { version:v, data:lista, guardado:Date.now() });
+  }
 }
 async function dbReemplazarClientesInterno(lista){
   try{
@@ -997,14 +1011,51 @@ async function dbMarcarCatalogoNuevo(nombre, version){
     return v;
   }catch(e){ console.warn('No se pudo actualizar la versión del catálogo', nombre, e); return null; }
 }
-// Devuelve la lista del catálogo, desde el caché local si está al día o desde
-// Firestore si no.
-async function obtenerCatalogo(nombre, versionRemota, leerRemoto, forzar){
-  if(!forzar && versionRemota){
-    const c = await cacheLeer(nombre);
-    if(c && c.version === versionRemota && Array.isArray(c.data) && (Date.now() - (c.guardado||0)) < CACHE_VIGENCIA_MS) return c.data;
+// Aviso visible cuando no se pudo traer un catálogo (antes la app quedaba vacía
+// sin decir nada). Se quita solo cuando la carga siguiente sale bien.
+let catalogoConFallo = false;
+function catalogoCausa(e){
+  const c = (e && (e.code || e.message)) ? String(e.code || e.message) : '';
+  if(/resource-exhausted|quota/i.test(c)) return 'se alcanzó el límite diario gratuito de lecturas de la base de datos; se restablece cerca de las 04:00 hora Chile';
+  if(/permission/i.test(c)) return 'la base de datos rechazó el permiso';
+  if(/unavailable|offline|network/i.test(c)) return 'no hay conexión con la base de datos';
+  return 'error al leer la base de datos' + (c ? ' ('+c.slice(0,80)+')' : '');
+}
+function mostrarAvisoCatalogos(texto){
+  let el = document.getElementById('avisoCatalogos');
+  if(!texto){ if(el) el.style.display = 'none'; return; }
+  if(!el){
+    el = document.createElement('div');
+    el.id = 'avisoCatalogos';
+    el.style.cssText = 'position:fixed;left:50%;top:10px;transform:translateX(-50%);max-width:640px;width:calc(100% - 24px);background:#fff4e5;border:1px solid #b8860b;color:#5c3d00;border-radius:10px;padding:10px 14px;font-size:.85rem;z-index:400;box-shadow:0 4px 16px rgba(0,0,0,.18);display:flex;gap:10px;align-items:flex-start;';
+    el.innerHTML = '<span id="avisoCatalogosTexto" style="flex:1;"></span><button type="button" id="avisoCatalogosCerrar" style="border:0;background:transparent;font-size:1.1rem;cursor:pointer;color:#5c3d00;">✕</button>';
+    document.body.appendChild(el);
+    document.getElementById('avisoCatalogosCerrar').addEventListener('click', () => { el.style.display = 'none'; });
   }
-  const data = await leerRemoto();
+  document.getElementById('avisoCatalogosTexto').textContent = texto;
+  el.style.display = 'flex';
+}
+// Devuelve la lista del catálogo, desde el caché local si está al día o desde
+// Firestore si no. Si Firestore no responde (ej. límite diario de lecturas), usa
+// la copia guardada en este equipo aunque esté vieja, y avisa; solo si tampoco
+// hay copia queda vacío, pero con un aviso claro.
+async function obtenerCatalogo(nombre, versionRemota, leerRemoto, forzar){
+  const c = await cacheLeer(nombre);
+  const copiaUtil = !!(c && Array.isArray(c.data));
+  if(!forzar && versionRemota && copiaUtil && c.version === versionRemota && (Date.now() - (c.guardado||0)) < CACHE_VIGENCIA_MS) return c.data;
+  let data;
+  try{
+    data = await leerRemoto();
+  }catch(e){
+    console.warn('No se pudo leer el catálogo', nombre, e);
+    catalogoConFallo = true;
+    const causa = catalogoCausa(e);
+    const et = nombre === 'guias' ? 'las guías' : 'los clientes';
+    mostrarAvisoCatalogos(copiaUtil
+      ? `No se pudieron actualizar ${et} (${causa}). Se muestran los datos guardados en este equipo, que pueden estar desactualizados.`
+      : `No se pudieron cargar ${et} (${causa}). No se verán hasta que se pueda leer de nuevo. Recarga la página más tarde.`);
+    return copiaUtil ? c.data : [];
+  }
   let version = versionRemota || null;
   // Primera vez (todavía no existe número de versión): se crea uno.
   if(!version) version = await dbMarcarCatalogoNuevo(nombre);
@@ -1051,11 +1102,13 @@ async function dbCargarTodo(incluirCatalogos, forzarCatalogos){
       });
     }
     if(incluirCatalogos){
+      catalogoConFallo = false;
       const versiones = (catalogosSnap && catalogosSnap.exists) ? catalogosSnap.data() : {};
       guiasDatos = await obtenerCatalogo('guias', versiones.guias, async () => (await db.collection('guias').get()).docs.map(d => d.data()), forzarCatalogos);
       const listaClientes = await obtenerCatalogo('clientes', versiones.clientes, async () => (await db.collection('clientes').get()).docs.map(d => d.data()), forzarCatalogos);
       clientesDatos = {};
       listaClientes.forEach(c => { clientesDatos[c.codAux] = c; });
+      if(!catalogoConFallo) mostrarAvisoCatalogos(null);
     }
     return true;
   }catch(e){ console.warn('No se pudo cargar datos de Firestore:', e); return false; }
