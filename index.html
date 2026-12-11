@@ -192,8 +192,8 @@
     </div>
     <div class="userbox">
       <div style="position:relative;">
-        <input type="text" id="buscadorGlobalInput" placeholder="Buscar N° Solicitud, Guía, NV o Factura..." style="width:220px;">
-        <button class="btn secondary" id="btnBuscadorGlobal" title="Busca en todo: si es una solicitud te lleva a su línea de tiempo, si es una guía/NV/factura te lleva a Consulta Guías">🔍</button>
+        <input type="text" id="buscadorGlobalInput" placeholder="Buscar N° de Solicitud..." style="width:220px;">
+        <button class="btn secondary" id="btnBuscadorGlobal" title="Escribe un N° de Solicitud y te lleva a su línea de tiempo">🔍</button>
         <div id="buscadorGlobalMsg" style="display:none;position:absolute;left:0;top:calc(100% + 6px);width:280px;background:#fff;border:1px solid var(--border);border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.15);z-index:80;padding:10px;font-size:.82rem;color:var(--text);"></div>
       </div>
       <button class="btn secondary" id="btnActualizarCatalogos" title="Trae la última versión de Guías y Clientes cargados (por si el Admin importó algo nuevo mientras estabas conectado)">🔄 Actualizar guías/clientes</button>
@@ -210,7 +210,6 @@
   <nav id="tabs">
     <button id="navDashboard" data-tab="dashboard">Dashboard</button>
     <button id="navSolicitudes">Solicitudes ▾</button>
-    <button id="navConsultaGuias" data-tab="consultaguias">Consulta Guías</button>
     <button id="navMaestro" class="admin-only" style="display:none;">Maestro ▾</button>
   </nav>
   <nav id="subnavSolicitudes" style="display:none;background:var(--navy-dark);">
@@ -322,24 +321,6 @@
         <h2>🏆 Reconocimiento</h2>
         <p class="hint">Solo visible para Admin.</p>
         <div id="dashReconocimiento"></div>
-      </div>
-    </section>
-
-    <!-- CONSULTA GUÍAS -->
-    <section id="tab-consultaguias" class="tab">
-      <div class="panel">
-        <h2>Consulta Guías</h2>
-        <p class="hint" id="hintConsultaGuias">Busca por N° de Guía, N° de NV o N° de Factura para ver el formato de la guía.</p>
-        <div class="row">
-          <select id="tipoBusquedaConsulta">
-            <option value="nv">N° de Nota de Venta</option>
-            <option value="guia">N° de Guía</option>
-            <option value="factura">N° de Factura</option>
-          </select>
-          <input type="text" id="buscarConsultaInput" placeholder="Ingresa el número...">
-          <button class="btn" id="btnBuscarConsulta">Buscar</button>
-        </div>
-        <div id="resultadoConsultaGuia" style="margin-top:16px;" class="empty"><div class="big">🧾</div>Busca una guía arriba para ver su formato completo.</div>
       </div>
     </section>
 
@@ -677,7 +658,6 @@ const FACULTADES = [
   { id:'eliminarSolicitudes', label:'Eliminar solicitudes' },
   { id:'accesoMaestro', label:'Acceso al menú Maestro (Importar NV, Usuarios, Motivos, Tipos, Roles, Sincronización)' },
   { id:'verDashboard', label:'Ver el Dashboard' },
-  { id:'consultaGuias', label:'Acceder a Consulta Guías (ver e imprimir el formato de guía)' },
   { id:'controlCalidad', label:'Aprobar/Rechazar Control de Calidad por código, en En Revisión' },
   { id:'ingresarFueraDePlazo', label:'Ingresar solicitudes con guía de más de 90 días (avisa al Admin y queda marcada)' }
 ];
@@ -1239,10 +1219,7 @@ document.getElementById('btnCerrarSesion').addEventListener('click', () => {
   document.getElementById('loginClave').value = '';
 });
 // ==================== Buscador único (header) ====================
-// Detecta solo si lo que escribiste es un N° de Solicitud (te lleva a su
-// Línea de Tiempo) o una Guía/NV/Factura (te lleva a Consulta Guías con la
-// búsqueda ya hecha) — para no tener que pensar en cuál de las 3 pantallas
-// de búsqueda usar cada vez.
+// Busca un N° de Solicitud y te lleva a su Línea de Tiempo.
 function buscarUnificado(){
   const valor = document.getElementById('buscadorGlobalInput').value.trim();
   const msg = document.getElementById('buscadorGlobalMsg');
@@ -1250,17 +1227,7 @@ function buscarUnificado(){
   if(!valor) return;
   const reclamo = reclamosPostventa.find(r => puedeVerReclamo(r) && r.numero && r.numero.toLowerCase()===valor.toLowerCase());
   if(reclamo){ verLineaDeTiempo(reclamo.id); return; }
-  let guia = guiasDatos.find(g => String(g.folio)===valor || g.nv===valor || String(g.factura)===valor);
-  if(guia && !tienePermiso('verTodasNV') && !nvPerteneceAMiVendedor(guia.vendedor)) guia = null;
-  if(guia && !tienePermiso('consultaGuias')) guia = null;
-  if(guia){
-    document.querySelector('[data-tab="consultaguias"]').click();
-    document.getElementById('tipoBusquedaConsulta').value = String(guia.folio)===valor ? 'guia' : (guia.nv===valor ? 'nv' : 'factura');
-    document.getElementById('buscarConsultaInput').value = valor;
-    buscarConsultaGuia();
-    return;
-  }
-  msg.innerHTML = `No se encontró nada con "<strong>${valor}</strong>". Si estás por crear una solicitud nueva, prueba en <strong>Solicitudes ▾ → Nueva Solicitud</strong>.`;
+  msg.innerHTML = `No se encontró la solicitud "<strong>${valor}</strong>". Escribe el N° completo, por ejemplo REC-001.`;
   msg.style.display = 'block';
 }
 document.getElementById('btnBuscadorGlobal').addEventListener('click', buscarUnificado);
@@ -1285,17 +1252,10 @@ function entrarApp(){
   document.getElementById('usuarioActualLbl').textContent = `${usuarioActual} (${(roles[rolActual]&&roles[rolActual].nombre)||rolActual})`;
   document.querySelectorAll('.admin-only').forEach(el => el.style.display = tienePermiso('accesoMaestro') ? '' : 'none');
   document.getElementById('navDashboard').style.display = tienePermiso('verDashboard') ? '' : 'none';
-  document.getElementById('navConsultaGuias').style.display = tienePermiso('consultaGuias') ? '' : 'none';
   document.getElementById('navImportarHistorico').style.display = esAdmin() ? '' : 'none';
-  document.getElementById('hintConsultaGuias').textContent = tienePermiso('verTodasNV')
-    ? 'Busca por N° de Guía, N° de NV o N° de Factura para ver el formato de la guía — puedes ver cualquier documento.'
-    : `Busca por N° de Guía, N° de NV o N° de Factura para ver el formato de la guía — solo puedes ver documentos de tu propio vendedor (${miVendedor()||'sin asignar'}).`;
   document.getElementById('hintBuscarNV').textContent = tienePermiso('verTodasNV')
     ? 'Busca por N° de Guía, N° de NV o N° de Factura — puedes ver cualquier documento.'
     : `Busca por N° de Guía, N° de NV o N° de Factura — solo puedes ver documentos de tu propio vendedor (${miVendedor()||'sin asignar'}).`;
-  document.getElementById('buscadorGlobalInput').placeholder = tienePermiso('consultaGuias')
-    ? 'Buscar N° Solicitud, Guía, NV o Factura...'
-    : 'Buscar N° de Solicitud...';
   document.querySelector('[data-tab="nueva"]').click();
   renderTodo();
   mostrarTourSiCorresponde();
@@ -1332,13 +1292,9 @@ const TUTORIAL_PASOS = {
   avisos: { etapa:'Seguimiento', icono:'🔔', titulo:'Avisos y búsqueda',
     html:`<ul class="tut-lista">
             <li><strong>🔔 Campanita:</strong> te avisa cuando tu solicitud es recibida, queda incompleta o es rechazada. Haz clic en el aviso para ir directo a ella.</li>
-            <li><strong>🔍 Buscador de arriba:</strong> escribe un N° de Solicitud, Guía, NV o Factura y te lleva directo.</li>
+            <li><strong>🔍 Buscador de arriba:</strong> escribe un N° de Solicitud y te lleva directo a su línea de tiempo.</li>
             <li><strong>🕒 Línea de Tiempo</strong> (<em>Solicitudes ▾</em>): revisa el avance paso a paso de cualquier solicitud tuya.</li>
           </ul>` },
-  consulta: { etapa:'Herramientas · Opcional', icono:'📄', titulo:'Consulta Guías <span class="tut-opc">Opcional</span>',
-    html:`<span class="tut-ruta">Consulta Guías</span>
-          <p>Busca por N° de Guía, NV o Factura para ver el formato completo de la guía de despacho.</p>
-          <div class="tut-aviso">Opcional: esta función está aún en proceso de decisión. Este paso solo se mostraría si finalmente se habilita Consulta Guías para el usuario.</div>` },
   revisar: { etapa:'Gestión de solicitudes', icono:'📥', titulo:'Revisar las solicitudes',
     html:`<span class="tut-ruta">Solicitudes ▾ → Solicitudes Pendientes</span>
           <p>Cada solicitud muestra cuántos días lleva sin respuesta (rojo desde 3 días). Según tus permisos puedes:</p>
@@ -1377,7 +1333,6 @@ function tutorialPasosDelUsuario(){
   ids.push('seguimiento','avisos');
   if(tienePermiso('aprobarSolicitudes') || tienePermiso('rechazarSolicitudes')) ids.push('revisar');
   if(tienePermiso('cerrarSolicitudes')) ids.push('cerrar');
-  if(tienePermiso('consultaGuias')) ids.push('consulta');
   if(tienePermiso('verDashboard')) ids.push('dashboard');
   if(tienePermiso('accesoMaestro')) ids.push('maestro');
   ids.push('fin');
@@ -2891,260 +2846,6 @@ function dashRenderReconocimiento(visibles){
       ${htmlTablaSinGuias('Tipo de Reclamo', tablaSinGuias(l => dashContarPor(l,'tipoReclamo')))}
     </div>
   `;
-}
-
-// ==================== Consulta Guías ====================
-document.getElementById('btnBuscarConsulta').addEventListener('click', buscarConsultaGuia);
-function buscarConsultaGuia(){
-  const tipo = document.getElementById('tipoBusquedaConsulta').value;
-  const valor = document.getElementById('buscarConsultaInput').value.trim();
-  const cont = document.getElementById('resultadoConsultaGuia');
-  cont.className = '';
-  if(!valor){ cont.innerHTML = '<p class="hint">Ingresa un número para buscar.</p>'; return; }
-  let candidatas = guiasDatos.filter(g => {
-    if(tipo==='nv') return g.nv === valor;
-    if(tipo==='guia') return String(g.folio) === valor;
-    if(tipo==='factura') return String(g.factura) === valor;
-    return false;
-  });
-  if(!tienePermiso('verTodasNV')) candidatas = candidatas.filter(g => nvPerteneceAMiVendedor(g.vendedor));
-  if(!candidatas.length){ cont.innerHTML = '<p class="hint">No se encontraron guías con ese dato.</p>'; return; }
-  cont.innerHTML = `
-    <div class="table-scroll">
-      <table>
-        <thead><tr><th>N° Guía</th><th>Fecha</th><th>NV</th><th>Cliente</th><th>Vendedor</th><th></th></tr></thead>
-        <tbody>
-          ${candidatas.map(g => `<tr>
-            <td>${g.folio}</td><td>${g.fecha?new Date(g.fecha).toLocaleDateString('es-CL'):'-'}</td><td>${g.nv||'-'}</td><td>${g.cliente||'-'}</td><td>${g.vendedor||'-'}</td>
-            <td><button class="btn" style="padding:4px 10px;font-size:.78rem;" onclick="abrirVistaGuia('${g.folio}')">Ver formato</button></td>
-          </tr>`).join('')}
-        </tbody>
-      </table>
-    </div>`;
-}
-// Convierte un monto en pesos a su escritura en palabras (mayúsculas), como
-// se usa en el "Total:" de la guía impresa. Cubre hasta 999.999.999.
-function numeroALetras(monto){
-  const n = Math.round(Math.abs(monto||0));
-  if(n===0) return 'CERO PESOS';
-  const UNIDADES = ['','UNO','DOS','TRES','CUATRO','CINCO','SEIS','SIETE','OCHO','NUEVE'];
-  const DIECI = ['DIEZ','ONCE','DOCE','TRECE','CATORCE','QUINCE','DIECISEIS','DIECISIETE','DIECIOCHO','DIECINUEVE'];
-  const VEINTI = ['VEINTE','VEINTIUNO','VEINTIDOS','VEINTITRES','VEINTICUATRO','VEINTICINCO','VEINTISEIS','VEINTISIETE','VEINTIOCHO','VEINTINUEVE'];
-  const DECENAS = ['','DIEZ','VEINTE','TREINTA','CUARENTA','CINCUENTA','SESENTA','SETENTA','OCHENTA','NOVENTA'];
-  const CENTENAS = ['','CIENTO','DOSCIENTOS','TRESCIENTOS','CUATROCIENTOS','QUINIENTOS','SEISCIENTOS','SETECIENTOS','OCHOCIENTOS','NOVECIENTOS'];
-  function dosDigitos(num){
-    if(num===0) return '';
-    if(num<10) return UNIDADES[num];
-    if(num<20) return DIECI[num-10];
-    if(num<30) return VEINTI[num-20];
-    const d = Math.floor(num/10), u = num%10;
-    return DECENAS[d] + (u>0 ? ' Y '+UNIDADES[u] : '');
-  }
-  function tresDigitos(num){
-    if(num===0) return '';
-    if(num===100) return 'CIEN';
-    const c = Math.floor(num/100), r = num%100;
-    let out = c>0 ? CENTENAS[c] : '';
-    const resto = dosDigitos(r);
-    if(resto) out += (out?' ':'') + resto;
-    return out;
-  }
-  function apocopar(txt){
-    return txt.replace(/\bUNO\b(?=( MIL|$))/g,'UN').replace(/VEINTIUNO\b(?=( MIL|$))/g,'VEINTIUN');
-  }
-  const millones = Math.floor(n/1000000);
-  const miles = Math.floor((n%1000000)/1000);
-  const cientos = n%1000;
-  let partes = [];
-  if(millones>0) partes.push(apocopar(tresDigitos(millones)) + (millones===1?' MILLON':' MILLONES'));
-  if(miles>0) partes.push(miles===1?'MIL':apocopar(tresDigitos(miles))+' MIL');
-  if(cientos>0 || partes.length===0) partes.push(tresDigitos(cientos));
-  return partes.join(' ').replace(/\s+/g,' ').trim() + ' PESOS';
-}
-function abrirVistaGuia(folio){
-  const guia = guiasDatos.find(g => String(g.folio)===String(folio));
-  if(!guia) return;
-  const cliente = clientesDatos[guia.codAux] || null;
-  const html = construirHtmlGuia(guia, cliente);
-  const ventana = window.open('', '_blank');
-  if(!ventana){ alert('El navegador bloqueó la ventana nueva — permite ventanas emergentes para este sitio e intenta de nuevo.'); return; }
-  ventana.document.write(html);
-  ventana.document.close();
-}
-// Genera el HTML completo (independiente, con su propio <style>) del
-// formato de guía — se abre en una pestaña nueva para que Imprimir/PDF no
-// incluya el resto de la app. Incluye la marca de agua de "uso interno".
-function construirHtmlGuia(guia, cliente){
-  const subTotal = guia.lineas.reduce((s,l)=> s + (l.cantidad*l.precioUnitario), 0);
-  const descuentoTotal = guia.lineas.reduce((s,l)=> s + (l.descuento||0), 0);
-  const neto = guia.montoNeto || (subTotal - descuentoTotal);
-  const iva = neto * 0.19;
-  const total = neto + iva;
-  const sinDato = '<span class="sin-dato">no disponible</span>';
-  const campo = (valor) => valor ? valor : sinDato;
-  const filas = guia.lineas.map(l => `
-    <tr>
-      <td>${l.codigo}</td>
-      <td class="num">${fmt(l.cantidad,0)}</td>
-      <td>${l.descripcion}</td>
-      <td class="num">${fmt(l.precioUnitario,0)}</td>
-      <td class="num">${fmt(l.descuento,0)}</td>
-      <td class="num">${fmt(l.valorTotal,0)}</td>
-    </tr>`).join('');
-  return `<!DOCTYPE html>
-<html lang="es"><head><meta charset="UTF-8"><title>Guía N° ${guia.folio}</title>
-<style>
-* { box-sizing: border-box; }
-body { font-family: Arial, Helvetica, sans-serif; background:#ccc; margin:0; padding:24px; }
-.toolbar { max-width:210mm; margin:0 auto 16px; display:flex; justify-content:flex-end; }
-.toolbar button { background:#1f3864; color:#fff; border:none; padding:10px 18px; border-radius:6px; font-size:14px; cursor:pointer; }
-.hoja { position:relative; width:210mm; min-height:297mm; margin:0 auto; background:#fff; padding:10mm; border:1px solid #000; overflow:hidden; font-size:11px; color:#111; }
-.marca-agua { position:absolute; inset:0; z-index:50; pointer-events:none; overflow:hidden; }
-.marca-agua span { position:absolute; display:block; white-space:nowrap; transform:rotate(-32deg); font-size:15px; font-weight:bold; color:rgba(200,30,30,0.09); letter-spacing:1px; }
-.encabezado { display:flex; justify-content:space-between; gap:12px; border-bottom:2px solid #000; padding-bottom:8px; margin-bottom:8px; }
-.empresa { flex:1; }
-.empresa .razon { font-size:19px; font-weight:bold; color:#14315c; margin:0; }
-.empresa .giro-linea { font-size:10px; font-weight:bold; color:#14315c; margin:1px 0; }
-.empresa .datos-contacto { text-align:center; font-size:9.5px; margin-top:6px; line-height:1.5; }
-.doc-box { width:210px; flex-shrink:0; }
-.doc-tipo { border:2px solid #c81e1e; color:#c81e1e; text-align:center; padding:8px 6px; border-radius:3px; }
-.doc-tipo .rut { font-size:10px; font-weight:bold; }
-.doc-tipo .titulo { font-size:12px; font-weight:bold; margin:3px 0; }
-.doc-tipo .num { font-size:13px; font-weight:bold; margin-top:4px; }
-.sii-linea { text-align:center; font-size:9.5px; margin-top:4px; }
-.caja-cliente { border:1px solid #000; padding:6px 8px; display:grid; grid-template-columns:1.3fr 1fr; gap:2px 16px; font-size:10px; margin-bottom:8px; }
-.caja-cliente .fila { display:flex; gap:6px; }
-.caja-cliente .etiqueta { font-weight:bold; white-space:nowrap; }
-.sin-dato { color:#b5170f; font-style:italic; }
-.solo-codigo { color:#8a6100; font-style:italic; }
-table.items { width:100%; border-collapse:collapse; font-size:10px; margin-bottom:6px; }
-table.items thead th { border-top:1px solid #000; border-bottom:1px solid #000; text-align:left; padding:4px 4px; font-size:9.5px; }
-table.items td { padding:3px 4px; border-bottom:1px solid #eee; }
-table.items td.num, table.items th.num { text-align:right; }
-.zona-inferior { display:flex; justify-content:flex-end; gap:40px; font-size:10px; margin-bottom:10px; }
-.totales-parciales { width:200px; }
-.totales-parciales div { display:flex; justify-content:space-between; padding:1px 0; }
-.zona-despacho { display:flex; justify-content:space-between; align-items:flex-start; gap:20px; margin-bottom:8px; }
-.barra-codigo { height:34px; width:190px; background:repeating-linear-gradient(90deg,#000 0 2px,#fff 2px 4px); margin-bottom:4px; }
-.datos-despacho { font-size:10px; line-height:1.6; }
-.totales-finales { width:220px; font-size:10.5px; }
-.totales-finales div { display:flex; justify-content:space-between; padding:1px 0; }
-.totales-finales .total { font-weight:bold; border-top:1px solid #000; margin-top:3px; padding-top:3px; }
-.total-palabras { font-size:10.5px; margin:6px 0 12px; }
-.cajas-firma { display:flex; gap:16px; margin-top:10px; }
-.caja-firma { flex:1; border:1px solid #000; }
-.caja-firma .titulo-caja { background:#e8e8e8; text-align:center; font-weight:bold; font-size:10px; padding:3px; border-bottom:1px solid #000; }
-.caja-firma .campos { padding:8px 10px; font-size:9.5px; }
-.caja-firma .campos .linea { margin-bottom:10px; border-bottom:1px solid #999; padding-bottom:2px; }
-.legal { font-size:8px; color:#444; padding:6px 10px; line-height:1.4; }
-@media print { body{background:#fff;padding:0;} .toolbar{display:none;} .hoja{border:none;margin:0;width:auto;min-height:0;} }
-</style></head>
-<body>
-<div class="toolbar"><button onclick="window.print()">Imprimir / Descargar PDF</button></div>
-<div class="hoja">
-  <div class="marca-agua" id="marcaAgua"></div>
-  <div class="encabezado">
-    <div class="empresa">
-      <p class="razon">PETROFLEX S.A.</p>
-      <p class="giro-linea">INDUSTRIA DE PLÁSTICOS, ARRIENDO DE INMUEBLES</p>
-      <p class="giro-linea">SERVICIOS ADMINISTRATIVOS Y TRANSPORTE DE CARGA</p>
-      <div class="datos-contacto">
-        Casa Matriz: Av. Santa Rosa 01/26<br>
-        Fono: (56-2) 2482 6400 - Fax: 2482 6401<br>
-        PUENTE ALTO<br>
-        Sucursal: Calle Quilamahue N 01810, Puente Alto<br>
-        www.petroflex.cl - ventas@petroflex.cl
-      </div>
-    </div>
-    <div class="doc-box">
-      <div class="doc-tipo">
-        <div class="rut">R.U.T. 96.832.300-8</div>
-        <div class="titulo">GUÍA DE DESPACHO<br>ELECTRÓNICA</div>
-        <div class="num">N° ${guia.folio}</div>
-      </div>
-      <div class="sii-linea">${sinDato}</div>
-    </div>
-  </div>
-  <div class="caja-cliente">
-    <div>
-      <div class="fila"><span class="etiqueta">Nombre:</span> ${guia.cliente||'-'}</div>
-      <div class="fila"><span class="etiqueta">Dirección:</span> ${campo(cliente&&cliente.direccion)}</div>
-      <div class="fila"><span class="etiqueta">Comuna:</span> ${cliente&&cliente.comuna ? `<span class="solo-codigo">código ${cliente.comuna}</span>` : sinDato}</div>
-      <div class="fila"><span class="etiqueta">Giro:</span> ${cliente&&cliente.giro ? `<span class="solo-codigo">código ${cliente.giro}</span>` : sinDato}</div>
-      <div class="fila"><span class="etiqueta">Teléfono:</span> ${campo(cliente&&cliente.telefono)}</div>
-    </div>
-    <div>
-      <div class="fila"><span class="etiqueta">Fecha:</span> ${guia.fecha?new Date(guia.fecha).toLocaleDateString('es-CL'):'-'}</div>
-      <div class="fila"><span class="etiqueta">R.U.T.:</span> ${campo(guia.rutCliente || (cliente&&cliente.rut))}</div>
-      <div class="fila"><span class="etiqueta">Ciudad:</span> ${campo(cliente&&cliente.ciudad)}</div>
-      <div class="fila"><span class="etiqueta">Vendedor:</span> ${guia.vendedor||'-'}</div>
-      <div class="fila"><span class="etiqueta">O.De.Compra:</span> ${campo(guia.ordenCompra)}</div>
-      <div class="fila"><span class="etiqueta">Nota de Venta:</span> ${guia.nv||'-'}</div>
-      <div class="fila"><span class="etiqueta">Condición:</span> ${sinDato}</div>
-    </div>
-  </div>
-  <table class="items">
-    <thead><tr><th>Código</th><th class="num">Cantidad</th><th>Descripción</th><th class="num">P.Unit</th><th class="num">Descuento</th><th class="num">Valor Total</th></tr></thead>
-    <tbody>${filas}</tbody>
-  </table>
-  <div class="zona-inferior">
-    <div class="totales-parciales">
-      <div><span>Sub Total</span> <span>${fmt(subTotal,0)}</span></div>
-      <div><span>Descuento</span> <span>${fmt(descuentoTotal,0)}</span></div>
-    </div>
-  </div>
-  <div class="zona-despacho">
-    <div>
-      <div class="barra-codigo"></div>
-      <div class="datos-despacho">
-        Retirado por: <strong>${guia.retiradoPor||'-'}</strong><br>
-        Patente: <strong>${guia.patente||'-'}</strong><br>
-        Despachador: <strong>${guia.operadorGrua||'-'}</strong>
-      </div>
-    </div>
-    <div class="totales-finales">
-      <div><span>Monto Neto</span> <span>${fmt(neto,0)}</span></div>
-      <div><span>IVA (19%)</span> <span>${fmt(iva,0)}</span></div>
-      <div class="total"><span>Total</span> <span>${fmt(total,0)}</span></div>
-    </div>
-  </div>
-  <div class="total-palabras">Total: ${numeroALetras(total)}</div>
-  <div class="cajas-firma">
-    <div class="caja-firma">
-      <div class="titulo-caja">PERSONA QUE RECIBE</div>
-      <div class="campos">
-        <div class="linea">Nombre:</div>
-        <div class="linea">RUT:</div>
-        <div class="linea">Fecha:</div>
-        <div class="linea">Recinto:</div>
-        <div class="linea">Firma:</div>
-      </div>
-      <div class="legal">El acuse de recibo que se declara en este acto, de acuerdo a lo dispuesto en las letras b) del artículo 4°, y c) del artículo 5° de la ley 19.983, acredita que la entrega de mercadería(s) o servicio(s) prestado(s) ha(n) sido recibido(s).</div>
-    </div>
-    <div class="caja-firma">
-      <div class="titulo-caja">CANCELADO</div>
-      <div class="campos">
-        <div class="linea">Fecha:</div>
-        <div class="linea">Nombre:</div>
-        <div class="linea">Rut:</div>
-      </div>
-    </div>
-  </div>
-</div>
-<script>
-var textoMarca = 'ESTE FORMATO NO ES VÁLIDO — SOLO PARA USO INTERNO INFORMATIVO';
-var capa = document.getElementById('marcaAgua');
-for (var fila = 0; fila < 6; fila++) {
-  for (var col = -1; col < 2; col++) {
-    var el = document.createElement('span');
-    el.textContent = textoMarca;
-    el.style.left = (col * 320 - 40) + 'px';
-    el.style.top = (fila * 170 + 40) + 'px';
-    capa.appendChild(el);
-  }
-}
-<\/script>
-</body></html>`;
 }
 
 // ==================== Línea de Tiempo ====================
